@@ -11,3 +11,6 @@ startup-error.log
 
 # The user's own settings; created from config.example.yaml on first launch
 config.yaml
+
+# rclone engine password (written next to logs/)
+rc-secret

@@ -79,8 +79,8 @@ if (-not $python) {
     Fail "Python was not found.`nInstall it with:  winget install Python.Python.3.12`nThen close and reopen PowerShell."
 }
 $vPy = (& python --version 2>&1) -replace "Python ", ""
-if ([version]($vPy -split "\+")[0] -lt [version]"3.10") {
-    Fail "Python $vPy is too old. Version 3.10 or newer is required."
+if ([version]($vPy -split "\+")[0] -lt [version]"3.11") {
+    Fail "Python $vPy is too old. Version 3.11 or newer is required."
 }
 OK "Python $vPy — $($python.Source)"
 

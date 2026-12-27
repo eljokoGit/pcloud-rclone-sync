@@ -63,15 +63,31 @@ def create_app(
                 status_code=403,
                 content={"error": "Request refused: unexpected Host header."},
             )
-        if request.method in ("POST", "PATCH", "DELETE"):
-            origin = request.headers.get("origin")
-            # Browsers always send Origin on cross-origin requests; tools
-            # like curl send none and are the local user's own doing.
-            if origin and urlparse(origin).netloc != host:
-                return JSONResponse(
-                    status_code=403,
-                    content={"error": "Cross-origin requests are not allowed."},
-                )
+        # Browsers say where a request comes from. Another website must not be able to
+        # ask for anything, reads included. "/" stays open: the splash page and links
+        # lead there, and it only returns index.html.
+        # A request without Sec-Fetch-Site passes on purpose: local tools (curl, scripts)
+        # do not send it. Browsers have sent it since 2020-2023 (Chrome 76, Firefox 90,
+        # Safari 16.4); an older browser is not covered for reads. Writes stay covered
+        # by the Origin check below, and the engine itself by its password.
+        # When the header is there, only the interface itself ("same-origin") goes
+        # beyond "/".
+        if (
+            request.headers.get("sec-fetch-site") not in (None, "same-origin")
+            and request.scope["path"] != "/"
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={"error": "Cross-site requests are not allowed."},
+            )
+        # Origin is checked on every method, reads included. Tools like curl send
+        # none and are the local user's own doing.
+        origin = request.headers.get("origin")
+        if origin and urlparse(origin).netloc != host:
+            return JSONResponse(
+                status_code=403,
+                content={"error": "Cross-origin requests are not allowed."},
+            )
         response = await call_next(request)
         # An update replaces app.js and style.css under a webview that may
         # still hold the previous ones: with no Cache-Control, browsers fall
@@ -80,6 +96,8 @@ def create_app(
         # update. Revalidation is free over localhost.
         if request.url.path.startswith("/static") or request.url.path == "/":
             response.headers["Cache-Control"] = "no-cache"
+        # The interface is never meant to be displayed inside another site's page.
+        response.headers["X-Frame-Options"] = "DENY"
         return response
 
     @app.exception_handler(RcloneError)

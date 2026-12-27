@@ -33,6 +33,19 @@ if errorlevel 1 (
   exit /b 1
 )
 
+python -c "import sys; sys.exit(sys.version_info < (3, 11))" >nul 2>&1
+if errorlevel 1 (
+  echo   Python 3.11 or newer is required.
+  echo.
+  echo   Install it with this command in PowerShell:
+  echo       winget install Python.Python.3.12
+  echo.
+  echo   Then run this file again.
+  echo.
+  pause
+  exit /b 1
+)
+
 echo   Preparing the environment...
 python -m venv "%VENV%"
 if errorlevel 1 (

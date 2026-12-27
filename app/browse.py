@@ -154,6 +154,9 @@ def list_remote(rclone: RcloneEngine, remote: str | None, path: str = "") -> dic
         }
 
     fs = remote if remote.endswith(":") else f"{remote}:"
+    # Only the remotes configured in rclone can be browsed: this name comes from a URL.
+    if fs[:-1] not in rclone.remotes():
+        raise RcloneError(f"Unknown remote: {fs}")
     # Only trailing slashes are removed: an absolute path must keep its
     # leading one, otherwise local backends start from the current folder.
     clean = path.rstrip("/")

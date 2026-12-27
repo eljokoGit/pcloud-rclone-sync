@@ -7,6 +7,8 @@ of guessing them by re-reading a log file.
 
 from __future__ import annotations
 
+import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -25,6 +27,21 @@ def _port_open(host: str, port: int, timeout: float = 0.4) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
         return sock.connect_ex((host, port)) == 0
+
+
+def _restrict_to_current_user(path: Path) -> None:
+    """Windows ignores the POSIX mode: drop inherited rights, keep the current account's."""
+    user = os.environ.get("USERNAME")
+    if not user:
+        return
+    try:
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError:
+        pass
 
 
 class RcloneEngine:
@@ -46,7 +63,33 @@ class RcloneEngine:
 
         self._process: subprocess.Popen | None = None
         self._stderr = None
-        self._client = httpx.Client(base_url=f"http://{host}:{port}", timeout=300.0)
+        # The engine requires a password, so that only this application drives it.
+        self._auth = ("pcloud-sync", self._secret())
+        self._client = httpx.Client(base_url=f"http://{host}:{port}", timeout=300.0, auth=self._auth)
+
+    def _secret(self) -> str:
+        """Engine password, kept next to the logs: after a crash, the next launch
+        must still be able to attach to the engine left behind."""
+        path = self.log_dir.parent / "rc-secret"
+        try:
+            value = path.read_text(encoding="ascii").strip()
+            if len(value) >= 32:
+                return value
+        except (OSError, UnicodeDecodeError):
+            pass
+        value = secrets.token_urlsafe(32)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        # Readable by the current account only: the data folder (C:\ProgramData\PCloudSync)
+        # is readable by every account of the PC.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(value)
+        if sys.platform == "win32":
+            _restrict_to_current_user(path)
+        return value
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -72,21 +115,41 @@ class RcloneEngine:
         except Exception:  # noqa: BLE001
             return False
 
+    def _unprotected(self) -> bool:
+        """True when the engine obeys without the password."""
+        try:
+            return httpx.post(f"http://{self.host}:{self.port}/core/version", json={}, timeout=3.0).status_code == 200
+        except httpx.HTTPError:
+            return False
+
     def start(self) -> None:
         """Starts the daemon, or attaches to one already listening."""
         if _port_open(self.host, self.port):
-            if self._is_rclone():
+            if not self._is_rclone():
+                raise RcloneError(
+                    f"Port {self.port} is used by another program. "
+                    f"Change “rc_port” in config.yaml, for example {self.port + 10}."
+                )
+            if not self._unprotected():
                 return
-            raise RcloneError(
-                f"Port {self.port} is used by another program. "
-                f"Change “rc_port” in config.yaml, for example {self.port + 10}."
-            )
+            # Left behind by a version that started the engine without a password: replace it.
+            self._client.post("/core/quit", json={}, timeout=5.0)
+            for _ in range(200):  # rclone waits 1.5 s before leaving
+                if not _port_open(self.host, self.port):
+                    break
+                time.sleep(0.05)
+            else:
+                # Starting anyway would fail ("address already in use") and leave the app
+                # attached to the old engine, which has no password.
+                raise RcloneError(
+                    f"An older rclone engine without a password still holds port {self.port} "
+                    "and did not stop. Close it (Task Manager, rclone.exe) and start again."
+                )
 
         binary = self.resolve_binary()
         args = [
             binary, "rcd",
             "--rc-addr", f"{self.host}:{self.port}",
-            "--rc-no-auth",
             "--log-file", str(self.log_file),
             "--log-level", "INFO",
             "--stats", "1s",
@@ -103,6 +166,8 @@ class RcloneEngine:
         self._stderr = open(stderr_path, "ab")
         self._process = subprocess.Popen(
             args,
+            # Through the environment: a command line can be read by other programs.
+            env={**os.environ, "RCLONE_RC_USER": self._auth[0], "RCLONE_RC_PASS": self._auth[1]},
             stdout=subprocess.DEVNULL,
             stderr=self._stderr,
             creationflags=creationflags,
@@ -110,6 +175,13 @@ class RcloneEngine:
 
         for _ in range(200):  # 10 s at most
             if _port_open(self.host, self.port):
+                if self._unprotected():
+                    # Never keep an engine that answers without the password.
+                    self.stop()
+                    raise RcloneError(
+                        "The rclone engine started but answers without its password. "
+                        "Update rclone (winget upgrade Rclone.Rclone) and start again."
+                    )
                 return
             if self._process.poll() is not None:
                 try:

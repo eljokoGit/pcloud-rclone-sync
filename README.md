@@ -52,7 +52,9 @@ your Desktop.
 **Updating**: when a new release exists, the header shows an **Update**
 button — one click downloads and installs it (your settings and data are
 never touched), then restart the application. Manual alternative: extract
-the new release zip over the installation folder.
+the new release zip over the installation folder. Neither updates the
+Python libraries: when a release changes `requirements.txt`, its notes say
+so, and the installer has to be run again.
 
 To start the application with Windows, double-click
 **`Start with Windows.bat`**. The same file undoes the setting if you
@@ -236,15 +238,17 @@ The **Analyze then transfer** button chains both, within the limits set by
 - The interface listens on **127.0.0.1 only** by default and has **no
   authentication**: it trusts the local user. Requests whose `Host` or
   `Origin` headers do not match the expected local origin are refused,
-  which keeps malicious web pages and DNS-rebinding tricks from driving
-  the API from your browser.
+  and so is any request a browser marks as coming from another site
+  (`Sec-Fetch-Site`), reads included. This keeps web pages and
+  DNS-rebinding tricks from driving or reading the API from your browser.
 - Setting `host: 0.0.0.0` in `config.yaml` exposes the unauthenticated
   interface to your network: anyone who can reach the port can start
   transfers — and the deletions they imply. Only do it behind something
   you trust (a VPN such as Tailscale, or firewall rules).
-- The rclone engine daemon runs on 127.0.0.1:5577 without authentication
-  (`--rc-no-auth`): any local process can drive it, with your user's
-  rights. This matches rclone's own threat model for a local daemon.
+- The rclone engine daemon runs on 127.0.0.1:5577 behind a random
+  password, generated on first launch and kept in `rc-secret` in the data
+  folder (readable by your account only). It is passed to rclone through
+  the environment, never on the command line.
 - Once every few hours the application asks `api.github.com` for the
   latest release number, to offer the Update button. Nothing about you or
   your data is sent; `update_check: false` disables it.
